@@ -1,6 +1,9 @@
 class RemotePeer {
     constructor() {
         this.client = null;
+        this.pc = null;
+        this.dc = null;
+        this.dcFast = null;
         this.isHost = false;
         this.roomCode = "";
         this._callbacks = {};
@@ -13,17 +16,14 @@ class RemotePeer {
         this._guestSid = "";
         this._pubTopic = "";
         this._subTopic = "";
+        this._pendingIce = [];
         this._brokers = [
             { prefix: "E", url: "wss://broker.emqx.io:8084/mqtt" },
             { prefix: "H", url: "wss://broker.hivemq.com:8884/mqtt" }
         ];
 
         window.addEventListener("pagehide", () => {
-            if (this.client && this.client.connected && this._pubTopic) {
-                try {
-                    this.client.publish(this._pubTopic, JSON.stringify({ t: "quit", reason: "closed" }));
-                } catch (e) {}
-            }
+            this._sendQuitRaw("closed");
         });
     }
 
@@ -34,6 +34,10 @@ class RemotePeer {
             code += chars.charAt(Math.floor(Math.random() * chars.length));
         }
         return code;
+    }
+
+    hasFastP2P() {
+        return Boolean((this.dcFast && this.dcFast.readyState === "open") || (this.dc && this.dc.readyState === "open"));
     }
 
     _ensureMqttLib() {
@@ -57,26 +61,134 @@ class RemotePeer {
         }
     }
 
+    _closeRtc() {
+        this._pendingIce = [];
+        if (this.dcFast) {
+            try { this.dcFast.close(); } catch (e) {}
+            this.dcFast = null;
+        }
+        if (this.dc) {
+            try { this.dc.close(); } catch (e) {}
+            this.dc = null;
+        }
+        if (this.pc) {
+            try { this.pc.close(); } catch (e) {}
+            this.pc = null;
+        }
+    }
+
+    _bindDataChannel(dc, isFast) {
+        if (isFast) {
+            this.dcFast = dc;
+        } else {
+            this.dc = dc;
+        }
+        dc.onmessage = (evt) => {
+            if (evt && typeof evt.data === "string") {
+                this._dispatchMessage(evt.data);
+            }
+        };
+        dc.onclose = () => {
+            if (isFast && this.dcFast === dc) this.dcFast = null;
+            if (!isFast && this.dc === dc) this.dc = null;
+        };
+        dc.onerror = () => {
+            if (isFast && this.dcFast === dc) this.dcFast = null;
+            if (!isFast && this.dc === dc) this.dc = null;
+        };
+    }
+
+    _createPeerConnection() {
+        if (typeof RTCPeerConnection === "undefined") {
+            return null;
+        }
+        this._closeRtc();
+        var pc = new RTCPeerConnection({
+            iceServers: [
+                { urls: "stun:stun.l.google.com:19302" },
+                { urls: "stun:stun1.l.google.com:19302" }
+            ]
+        });
+        this.pc = pc;
+        pc.onicecandidate = (evt) => {
+            if (evt.candidate) {
+                this._publishMqtt({ t: "rtc_ice", c: evt.candidate });
+            }
+        };
+        return pc;
+    }
+
+    async _startWebRtcOffer() {
+        try {
+            var pc = this._createPeerConnection();
+            if (!pc) return;
+            var dc = pc.createDataChannel("fc2-rel", { ordered: true });
+            var dcFast = pc.createDataChannel("fc2-fast", { ordered: false, maxRetransmits: 0 });
+            this._bindDataChannel(dc, false);
+            this._bindDataChannel(dcFast, true);
+            var offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            this._publishMqtt({ t: "rtc_offer", sdp: pc.localDescription });
+        } catch (e) {
+            this._closeRtc();
+        }
+    }
+
+    async _handleRtcSignal(msg) {
+        if (typeof RTCPeerConnection === "undefined") return;
+        try {
+            if (msg.t === "rtc_offer" && !this.isHost && msg.sdp) {
+                var pc = this._createPeerConnection();
+                if (!pc) return;
+                pc.ondatachannel = (evt) => {
+                    if (evt && evt.channel) {
+                        this._bindDataChannel(evt.channel, evt.channel.label === "fc2-fast");
+                    }
+                };
+                await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+                for (var i = 0; i < this._pendingIce.length; i++) {
+                    try { await pc.addIceCandidate(new RTCIceCandidate(this._pendingIce[i])); } catch (e) {}
+                }
+                this._pendingIce = [];
+                var answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                this._publishMqtt({ t: "rtc_answer", sdp: pc.localDescription });
+            } else if (msg.t === "rtc_answer" && this.isHost && msg.sdp && this.pc) {
+                await this.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+                for (var j = 0; j < this._pendingIce.length; j++) {
+                    try { await this.pc.addIceCandidate(new RTCIceCandidate(this._pendingIce[j])); } catch (e) {}
+                }
+                this._pendingIce = [];
+            } else if (msg.t === "rtc_ice" && msg.c) {
+                if (this.pc && this.pc.remoteDescription) {
+                    await this.pc.addIceCandidate(new RTCIceCandidate(msg.c));
+                } else {
+                    this._pendingIce.push(msg.c);
+                }
+            }
+        } catch (e) {}
+    }
+
     _startHeartbeat() {
         if (this._heartbeatTimer) {
             clearInterval(this._heartbeatTimer);
         }
         this._lastRxAt = Date.now();
         this._heartbeatTimer = setInterval(() => {
-            if (!this.client || !this.client.connected || !this._matched) {
+            if (!this._matched) {
                 return;
             }
-            if (Date.now() - this._lastRxAt > 6000) {
+            if (Date.now() - this._lastRxAt > 6500) {
                 var onDisc = this._callbacks.onDisconnect;
                 this.destroy();
                 if (onDisc) onDisc("Connection lost.");
                 return;
             }
-            this.send({ t: "ping" });
+            this.send([9]);
         }, 1200);
     }
 
-    _handleIncoming(rawStr) {
+    _dispatchMessage(rawStr) {
         var msg;
         try {
             msg = JSON.parse(rawStr);
@@ -86,7 +198,12 @@ class RemotePeer {
         if (!msg || typeof msg !== "object") return;
 
         this._lastRxAt = Date.now();
-        if (msg.t === "ping") return;
+        if ((Array.isArray(msg) && msg[0] === 9) || msg.t === "ping") return;
+
+        if (msg.t === "rtc_offer" || msg.t === "rtc_answer" || msg.t === "rtc_ice") {
+            this._handleRtcSignal(msg);
+            return;
+        }
 
         if (this.isHost) {
             if (msg.t === "join") {
@@ -96,17 +213,18 @@ class RemotePeer {
                     if (this._callbacks.onData) {
                         this._callbacks.onData(msg);
                     }
-                    this.send({
+                    this._publishMqtt({
                         t: "welcome",
                         hostName: this._localName || "Player 1",
                         sid: this._guestSid
                     });
                     this._startHeartbeat();
+                    this._startWebRtcOffer();
                     if (this._callbacks.onConnected) {
                         this._callbacks.onConnected();
                     }
                 } else if (msg.sid && msg.sid === this._guestSid) {
-                    this.send({
+                    this._publishMqtt({
                         t: "welcome",
                         hostName: this._localName || "Player 1",
                         sid: this._guestSid
@@ -198,7 +316,7 @@ class RemotePeer {
 
         client.on("message", (topic, payload) => {
             if (topic !== this._subTopic || this.client !== client) return;
-            this._handleIncoming(payload.toString());
+            this._dispatchMessage(payload.toString());
         });
 
         client.on("error", (err) => {
@@ -277,7 +395,7 @@ class RemotePeer {
             guestName || "Player 2",
             () => {
                 var sendJoin = () => {
-                    this.send({
+                    this._publishMqtt({
                         t: "join",
                         guestName: guestName || "Player 2",
                         sid: this._sid
@@ -305,7 +423,7 @@ class RemotePeer {
         );
     }
 
-    send(payload) {
+    _publishMqtt(payload) {
         if (this.client && this.client.connected && this._pubTopic) {
             try {
                 this.client.publish(this._pubTopic, JSON.stringify(payload), { qos: 0 });
@@ -313,17 +431,50 @@ class RemotePeer {
         }
     }
 
-    quitAndDestroy(who) {
-        if (this.client && this.client.connected && this._pubTopic) {
+    send(payload) {
+        if (this.dc && this.dc.readyState === "open") {
             try {
-                this.client.publish(this._pubTopic, JSON.stringify({ t: "quit", who: who || "" }), { qos: 0 });
+                this.dc.send(JSON.stringify(payload));
+                return;
             } catch (e) {}
         }
+        this._publishMqtt(payload);
+    }
+
+    sendFast(payload) {
+        if (this.dcFast && this.dcFast.readyState === "open") {
+            try {
+                this.dcFast.send(JSON.stringify(payload));
+                return;
+            } catch (e) {}
+        }
+        if (this.dc && this.dc.readyState === "open") {
+            try {
+                this.dc.send(JSON.stringify(payload));
+                return;
+            } catch (e) {}
+        }
+        this._publishMqtt(payload);
+    }
+
+    _sendQuitRaw(who) {
+        var pkt = JSON.stringify({ t: "quit", who: who || "" });
+        if (this.dc && this.dc.readyState === "open") {
+            try { this.dc.send(pkt); } catch (e) {}
+        }
+        if (this.client && this.client.connected && this._pubTopic) {
+            try { this.client.publish(this._pubTopic, pkt, { qos: 0 }); } catch (e) {}
+        }
+    }
+
+    quitAndDestroy(who) {
+        this._sendQuitRaw(who);
         this.destroy();
     }
 
     destroy() {
         this._clearTimers();
+        this._closeRtc();
         this._matched = false;
         if (this.client) {
             try { this.client.end(true); } catch (e) {}
