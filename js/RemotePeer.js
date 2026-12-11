@@ -1,49 +1,43 @@
 class RemotePeer {
     constructor() {
-        this.peer = null;
-        this.conn = null;
+        this.client = null;
         this.isHost = false;
         this.roomCode = "";
         this._callbacks = {};
         this._connectTimer = null;
+        this._retryTimer = null;
         this._heartbeatTimer = null;
         this._lastRxAt = 0;
-        this._connectedOnce = false;
+        this._matched = false;
+        this._sid = "";
+        this._guestSid = "";
+        this._pubTopic = "";
+        this._subTopic = "";
+        this._brokers = [
+            { prefix: "E", url: "wss://broker.emqx.io:8084/mqtt" },
+            { prefix: "H", url: "wss://broker.hivemq.com:8884/mqtt" }
+        ];
 
         window.addEventListener("pagehide", () => {
-            if (this.conn && this.conn.open) {
+            if (this.client && this.client.connected && this._pubTopic) {
                 try {
-                    this.conn.send({ t: "quit", reason: "closed" });
+                    this.client.publish(this._pubTopic, JSON.stringify({ t: "quit", reason: "closed" }));
                 } catch (e) {}
             }
         });
     }
 
-    static generateCode() {
+    static generateCode(prefix) {
         var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        var code = "";
-        for (var i = 0; i < 5; i++) {
+        var code = prefix || "E";
+        for (var i = 0; i < 4; i++) {
             code += chars.charAt(Math.floor(Math.random() * chars.length));
         }
         return code;
     }
 
-    _peerOptions() {
-        return {
-            debug: 1,
-            config: {
-                iceServers: [
-                    { urls: "stun:stun.l.google.com:19302" },
-                    { urls: "stun:stun1.l.google.com:19302" },
-                    { urls: "stun:stun2.l.google.com:19302" },
-                    { urls: "stun:global.stun.twilio.com:3478" }
-                ]
-            }
-        };
-    }
-
-    _ensurePeerLib() {
-        if (typeof Peer === "undefined") {
+    _ensureMqttLib() {
+        if (typeof mqtt === "undefined") {
             throw new Error("Online multiplayer library failed to load. Check your internet connection.");
         }
     }
@@ -52,6 +46,10 @@ class RemotePeer {
         if (this._connectTimer) {
             clearTimeout(this._connectTimer);
             this._connectTimer = null;
+        }
+        if (this._retryTimer) {
+            clearInterval(this._retryTimer);
+            this._retryTimer = null;
         }
         if (this._heartbeatTimer) {
             clearInterval(this._heartbeatTimer);
@@ -65,202 +63,260 @@ class RemotePeer {
         }
         this._lastRxAt = Date.now();
         this._heartbeatTimer = setInterval(() => {
-            if (!this.conn || !this.conn.open) {
+            if (!this.client || !this.client.connected || !this._matched) {
                 return;
             }
-            if (Date.now() - this._lastRxAt > 5000) {
-                if (this._callbacks.onDisconnect) {
-                    this._callbacks.onDisconnect("Connection lost.");
-                }
+            if (Date.now() - this._lastRxAt > 6000) {
+                var onDisc = this._callbacks.onDisconnect;
                 this.destroy();
+                if (onDisc) onDisc("Connection lost.");
                 return;
             }
-            try {
-                this.conn.send({ t: "ping" });
-            } catch (e) {}
-        }, 1000);
+            this.send({ t: "ping" });
+        }, 1200);
     }
 
-    _bindConn(conn, onOpenFn) {
-        this.conn = conn;
-        var openHandled = false;
-        var fireOpen = () => {
-            if (openHandled) return;
-            openHandled = true;
-            this._connectedOnce = true;
-            this._clearTimers();
-            this._startHeartbeat();
-            if (onOpenFn) onOpenFn();
-        };
-
-        conn.on("data", (msg) => {
-            this._lastRxAt = Date.now();
-            if (msg && msg.t === "ping") {
-                return;
-            }
-            if (msg && msg.t === "quit") {
-                if (this._callbacks.onQuit) {
-                    this._callbacks.onQuit(msg.who || "");
-                } else if (this._callbacks.onDisconnect) {
-                    this._callbacks.onDisconnect();
-                }
-                this.destroy();
-                return;
-            }
-            if (this._callbacks.onData) {
-                this._callbacks.onData(msg);
-            }
-        });
-
-        conn.on("close", () => {
-            this._clearTimers();
-            if (this._callbacks.onDisconnect) {
-                this._callbacks.onDisconnect();
-            }
-        });
-
-        conn.on("error", (err) => {
-            this._clearTimers();
-            if (this._callbacks.onError) {
-                this._callbacks.onError(err && err.message ? err.message : "Peer connection error.");
-            }
-        });
-
-        if (conn.open) {
-            fireOpen();
-        } else {
-            conn.on("open", fireOpen);
+    _handleIncoming(rawStr) {
+        var msg;
+        try {
+            msg = JSON.parse(rawStr);
+        } catch (e) {
+            return;
         }
+        if (!msg || typeof msg !== "object") return;
+
+        this._lastRxAt = Date.now();
+        if (msg.t === "ping") return;
+
+        if (this.isHost) {
+            if (msg.t === "join") {
+                if (!this._matched) {
+                    this._matched = true;
+                    this._guestSid = msg.sid || "";
+                    if (this._callbacks.onData) {
+                        this._callbacks.onData(msg);
+                    }
+                    this.send({
+                        t: "welcome",
+                        hostName: this._localName || "Player 1",
+                        sid: this._guestSid
+                    });
+                    this._startHeartbeat();
+                    if (this._callbacks.onConnected) {
+                        this._callbacks.onConnected();
+                    }
+                } else if (msg.sid && msg.sid === this._guestSid) {
+                    this.send({
+                        t: "welcome",
+                        hostName: this._localName || "Player 1",
+                        sid: this._guestSid
+                    });
+                }
+                return;
+            }
+        } else {
+            if (msg.t === "welcome") {
+                if (msg.sid && msg.sid !== this._sid) {
+                    return;
+                }
+                if (!this._matched) {
+                    this._matched = true;
+                    this._clearTimers();
+                    if (this._callbacks.onData) {
+                        this._callbacks.onData(msg);
+                    }
+                    this._startHeartbeat();
+                    if (this._callbacks.onConnected) {
+                        this._callbacks.onConnected();
+                    }
+                }
+                return;
+            }
+        }
+
+        if (msg.t === "quit") {
+            var onQuit = this._callbacks.onQuit;
+            var onDisc = this._callbacks.onDisconnect;
+            this.destroy();
+            if (onQuit) onQuit(msg.who || "");
+            else if (onDisc) onDisc();
+            return;
+        }
+
+        if (this._callbacks.onData) {
+            this._callbacks.onData(msg);
+        }
+    }
+
+    _connectBroker(brokerIndex, code, localName, onBrokerReady, onBrokerFail) {
+        var broker = this._brokers[brokerIndex] || this._brokers[0];
+        this.roomCode = code;
+        this._localName = localName;
+        this._pubTopic = "fc2/room/" + code + (this.isHost ? "/h2g" : "/g2h");
+        this._subTopic = "fc2/room/" + code + (this.isHost ? "/g2h" : "/h2g");
+
+        var clientId = "fc2_" + (this.isHost ? "h_" : "g_") + Math.random().toString(36).slice(2, 10);
+        var settled = false;
+
+        var client = mqtt.connect(broker.url, {
+            clientId: clientId,
+            clean: true,
+            forceNativeWebSocket: true,
+            connectTimeout: 6000,
+            reconnectPeriod: 2000,
+            keepalive: 20,
+            will: {
+                topic: this._pubTopic,
+                payload: JSON.stringify({ t: "quit", who: localName || "" }),
+                qos: 0,
+                retain: false
+            }
+        });
+        this.client = client;
+
+        var timeoutId = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                try { client.end(true); } catch (e) {}
+                onBrokerFail("Connection to relay timed out.");
+            }
+        }, 6500);
+
+        client.on("connect", () => {
+            client.subscribe(this._subTopic, { qos: 0 }, (err) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeoutId);
+                if (err) {
+                    try { client.end(true); } catch (e) {}
+                    onBrokerFail("Failed to subscribe to room.");
+                    return;
+                }
+                onBrokerReady();
+            });
+        });
+
+        client.on("message", (topic, payload) => {
+            if (topic !== this._subTopic || this.client !== client) return;
+            this._handleIncoming(payload.toString());
+        });
+
+        client.on("error", (err) => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timeoutId);
+                try { client.end(true); } catch (e) {}
+                onBrokerFail(err && err.message ? err.message : "Relay error.");
+            }
+        });
     }
 
     createRoom(hostName, callbacks) {
         this.destroy();
         this._callbacks = callbacks || {};
         this.isHost = true;
-        this._connectedOnce = false;
+        this._matched = false;
 
         try {
-            this._ensurePeerLib();
+            this._ensureMqttLib();
         } catch (err) {
             if (this._callbacks.onError) this._callbacks.onError(err.message);
             return;
         }
 
-        this.roomCode = RemotePeer.generateCode();
-        this.peer = new Peer("fc2-" + this.roomCode, this._peerOptions());
-
-        this._connectTimer = setTimeout(() => {
-            if (!this.peer || !this.peer.open) {
-                this.destroy();
-                if (this._callbacks.onError) {
-                    this._callbacks.onError("Could not reach matchmaking server. Please try again.");
+        var tryBroker = (idx) => {
+            var broker = this._brokers[idx];
+            var code = RemotePeer.generateCode(broker.prefix);
+            this._connectBroker(
+                idx,
+                code,
+                hostName || "Player 1",
+                () => {
+                    if (this._callbacks.onRoomReady) {
+                        this._callbacks.onRoomReady(code);
+                    }
+                },
+                (errMsg) => {
+                    if (idx + 1 < this._brokers.length) {
+                        tryBroker(idx + 1);
+                    } else if (this._callbacks.onError) {
+                        this._callbacks.onError(errMsg || "Could not create online room.");
+                    }
                 }
-            }
-        }, 12000);
+            );
+        };
 
-        this.peer.on("open", () => {
-            this._clearTimers();
-            if (this._callbacks.onRoomReady) {
-                this._callbacks.onRoomReady(this.roomCode);
-            }
-        });
-
-        this.peer.on("connection", (conn) => {
-            if (this.conn && this.conn.open) {
-                conn.close();
-                return;
-            }
-            this._bindConn(conn, () => {
-                conn.send({ t: "welcome", hostName: hostName || "Player 1" });
-                if (this._callbacks.onConnected) {
-                    this._callbacks.onConnected();
-                }
-            });
-        });
-
-        this.peer.on("error", (err) => {
-            this._clearTimers();
-            var msg = "Online connection failed.";
-            if (err && err.type === "unavailable-id") {
-                msg = "Room code collision, please click Create Room again.";
-            } else if (err && err.message) {
-                msg = err.message;
-            }
-            if (this._callbacks.onError) {
-                this._callbacks.onError(msg);
-            }
-        });
+        tryBroker(0);
     }
 
     joinRoom(code, guestName, callbacks) {
         this.destroy();
         this._callbacks = callbacks || {};
         this.isHost = false;
-        this._connectedOnce = false;
+        this._matched = false;
+        this._sid = Math.random().toString(36).slice(2, 10);
 
         var cleanCode = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
         if (cleanCode.length < 4) {
             if (this._callbacks.onError) this._callbacks.onError("Enter a valid room code.");
             return;
         }
-        this.roomCode = cleanCode;
 
         try {
-            this._ensurePeerLib();
+            this._ensureMqttLib();
         } catch (err) {
             if (this._callbacks.onError) this._callbacks.onError(err.message);
             return;
         }
 
-        this.peer = new Peer(this._peerOptions());
+        var brokerIdx = cleanCode.charAt(0) === "H" ? 1 : 0;
 
-        this._connectTimer = setTimeout(() => {
-            if (!this._connectedOnce) {
+        this._connectBroker(
+            brokerIdx,
+            cleanCode,
+            guestName || "Player 2",
+            () => {
+                var sendJoin = () => {
+                    this.send({
+                        t: "join",
+                        guestName: guestName || "Player 2",
+                        sid: this._sid
+                    });
+                };
+                sendJoin();
+                this._retryTimer = setInterval(sendJoin, 800);
+                this._connectTimer = setTimeout(() => {
+                    if (!this._matched) {
+                        this.destroy();
+                        if (this._callbacks.onError) {
+                            this._callbacks.onError(
+                                "Room \"" + cleanCode + "\" not found or host is offline. Check the code and try again."
+                            );
+                        }
+                    }
+                }, 7000);
+            },
+            (errMsg) => {
                 this.destroy();
                 if (this._callbacks.onError) {
-                    this._callbacks.onError(
-                        "Connection timed out. Ensure your friend kept the room open and try again."
-                    );
+                    this._callbacks.onError(errMsg || "Could not reach online relay.");
                 }
             }
-        }, 12000);
-
-        this.peer.on("open", () => {
-            var conn = this.peer.connect("fc2-" + cleanCode, { serialization: "json" });
-            this._bindConn(conn, () => {
-                conn.send({ t: "join", guestName: guestName || "Player 2" });
-                if (this._callbacks.onConnected) {
-                    this._callbacks.onConnected();
-                }
-            });
-        });
-
-        this.peer.on("error", (err) => {
-            this._clearTimers();
-            var msg = "Could not join room.";
-            if (err && err.type === "peer-unavailable") {
-                msg = "Room \"" + cleanCode + "\" not found. Ask your friend to verify the code.";
-            } else if (err && err.message) {
-                msg = err.message;
-            }
-            if (this._callbacks.onError) {
-                this._callbacks.onError(msg);
-            }
-        });
+        );
     }
 
     send(payload) {
-        if (this.conn && this.conn.open) {
+        if (this.client && this.client.connected && this._pubTopic) {
             try {
-                this.conn.send(payload);
+                this.client.publish(this._pubTopic, JSON.stringify(payload), { qos: 0 });
             } catch (e) {}
         }
     }
 
     quitAndDestroy(who) {
-        if (this.conn && this.conn.open) {
+        if (this.client && this.client.connected && this._pubTopic) {
             try {
-                this.conn.send({ t: "quit", who: who || "" });
+                this.client.publish(this._pubTopic, JSON.stringify({ t: "quit", who: who || "" }), { qos: 0 });
             } catch (e) {}
         }
         this.destroy();
@@ -268,15 +324,11 @@ class RemotePeer {
 
     destroy() {
         this._clearTimers();
-        if (this.conn) {
-            try { this.conn.close(); } catch (e) {}
-            this.conn = null;
+        this._matched = false;
+        if (this.client) {
+            try { this.client.end(true); } catch (e) {}
+            this.client = null;
         }
-        if (this.peer) {
-            try { this.peer.destroy(); } catch (e) {}
-            this.peer = null;
-        }
-        this._connectedOnce = false;
     }
 }
 

@@ -1,6 +1,6 @@
 # Jungle Fruit Catcher
 
-A responsive, arcade-style jungle fruit-catching game built with **p5.js** and **PeerJS (WebRTC)**. Play solo survival, race an adaptive Bot AI, share one keyboard/phone screen with a friend, or play online across devices using a Room Code or invite link.
+A responsive, arcade-style jungle fruit-catching game built with **p5.js** and **MQTT over Secure WebSockets (`wss://`)**. Play solo survival, race an adaptive Bot AI, share one keyboard/phone screen with a friend, or play online across devices using a Room Code or invite link.
 
 ---
 
@@ -10,7 +10,7 @@ A responsive, arcade-style jungle fruit-catching game built with **p5.js** and *
   - **🤖 Vs Bot**: Race against an AI opponent (**Easy**, **Normal**, or **Hard**) that chases high-value items and dodges bombs. First to **30 points** wins.
   - **🍓 Solo Survival**: Survive with **3 lives**, build combo streaks, and chase your personal **Best Score** (saved locally in `localStorage`).
   - **📱 Friend (Same Device)**: Two players on one PC or tablet (`A`/`D` vs `←`/`→`, or dual on-screen touch pads). First to **30 points** wins.
-  - **🌐 Friend (Online Room)**: Create a 5-character **Room Code** or share a direct `?room=CODE` invite link to play with a friend at a distance over WebRTC (`PeerJS`). Includes a background Web Worker simulation ticker on the host and instant quit/exit detection.
+  - **🌐 Friend (Online Room)**: Create a 5-character **Room Code** or share a direct `?room=CODE` invite link to play with a friend at a distance over a TLS WebSocket relay (`MQTT.js`, works across mobile 4G/5G and Wi-Fi without NAT/firewall timeouts). Includes a background Web Worker simulation ticker on the host and instant quit/exit detection.
 - **Arcade Mechanics & Power-ups**
   - **Fruits**: Apple, Banana, Orange (`+1`), Melon (`+2`), Pineapple (`+3`), and **Golden Fruits** (`+5`).
   - **Combo Streaks**: Consecutive catches build **x2** (at 3+ streak) and **x3** (at 6+ streak) point multipliers.
@@ -44,7 +44,7 @@ A responsive, arcade-style jungle fruit-catching game built with **p5.js** and *
 │   ├── Form.js           # Lobby UI, mode selection, invite-link join & touch bindings
 │   ├── Game.js           # Core loop, physics, Bot AI, HUD, particles & host/guest sync
 │   ├── Player.js         # Player state & score/combo/lives model
-│   ├── RemotePeer.js     # PeerJS WebRTC room creation, joining, heartbeat & quit handling
+│   ├── RemotePeer.js     # MQTT/WSS room creation, joining, heartbeat, LWT & quit handling
 │   ├── LocalDatabase.js  # localStorage + BroadcastChannel sync fallback
 │   └── SoundFX.js        # Web Audio API synthesized arcade sound effects
 └── libraries/            # p5.js, p5.dom, p5.sound, p5.play, and matter.js

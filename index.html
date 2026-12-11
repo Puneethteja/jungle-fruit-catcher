@@ -15,8 +15,8 @@
   <!-- Firebase SDK (falls back automatically to local sync if unavailable) -->
   <script src="https://www.gstatic.com/firebasejs/7.16.0/firebase-app.js"></script>
   <script src="https://www.gstatic.com/firebasejs/7.16.0/firebase-database.js"></script>
-  <!-- PeerJS for online friend-at-a-distance rooms -->
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- MQTT.js over WSS for reliable cross-network online multiplayer -->
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';"></script>
 
   <script>
     var firebaseConfig = {

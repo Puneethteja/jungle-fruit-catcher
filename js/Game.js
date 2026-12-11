@@ -263,7 +263,7 @@ class Game {
         if (this._bgWorker || this._bgInterval) return;
         if (typeof Worker !== "undefined" && typeof Blob !== "undefined") {
             try {
-                var blob = new Blob(["setInterval(function(){postMessage(1);}, 33);"], { type: "application/javascript" });
+                var blob = new Blob(["setInterval(function(){postMessage(1);}, 50);"], { type: "application/javascript" });
                 var url = URL.createObjectURL(blob);
                 this._bgWorker = new Worker(url);
                 this._bgWorker._blobUrl = url;
@@ -272,7 +272,7 @@ class Game {
                         this.stopBackgroundTicker();
                         return;
                     }
-                    this._stepHostSimulation(2, true);
+                    this._stepHostSimulation(3, true);
                 };
                 return;
             } catch (e) {}
@@ -282,8 +282,8 @@ class Game {
                 this.stopBackgroundTicker();
                 return;
             }
-            this._stepHostSimulation(2, true);
-        }, 33);
+            this._stepHostSimulation(3, true);
+        }, 50);
     }
 
     stopBackgroundTicker() {
@@ -946,7 +946,7 @@ class Game {
 
     _broadcastRemoteState(now, forceSend) {
         this.remoteSyncFrame += 1;
-        if (!forceSend && this.remoteSyncFrame % 2 !== 0 && gameState !== 2) {
+        if (!forceSend && this.remoteSyncFrame % 3 !== 0 && gameState !== 2) {
             return;
         }
         remotePeer.send({
