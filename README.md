@@ -64,17 +64,3 @@ Then open the printed URL (for example `http://localhost:3000`) in your browser.
 
 ---
 
-## Deploy (Static Hosting)
-
-This project is 100% static HTML, CSS, and JavaScript (no build step or backend server required), so you can deploy it for free in under a minute. Hosting over **HTTPS** also allows friends on separate phones or networks to join your **Online Room** invite links.
-
-### Option 1: GitHub Pages (Recommended)
-1. Open your repository on GitHub: `https://github.com/Puneethteja/jungle-fruit-catcher`
-2. Go to **Settings** → **Pages**.
-3. Under **Build and deployment** → **Source**, select **Deploy from a branch**.
-4. Choose branch **`main`** and folder **`/ (root)`**, then click **Save**.
-5. After ~1 minute, your game will be live at `https://puneethteja.github.io/jungle-fruit-catcher/`.
-
-### Option 2: Netlify Drop / Vercel
-- **Netlify**: Drag and drop the project folder onto [app.netlify.com/drop](https://app.netlify.com/drop), or connect your GitHub repository with no build command and publish directory `.`.
-- **Vercel**: Import `Puneethteja/jungle-fruit-catcher` at [vercel.com/new](https://vercel.com/new) as a **Other / Static** project with no build command and output directory `.`.
