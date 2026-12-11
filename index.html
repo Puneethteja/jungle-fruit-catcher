@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Fruit Catcher</title>
+
+  <script src="libraries/p5.js"></script>
+  <script src="libraries/p5.dom.min.js"></script>
+  <script src="libraries/p5.sound.min.js"></script>
+  <script src="libraries/matter.js"></script>
+  <script src="libraries/p5.play.js"></script>
+
+  <!-- Firebase SDK (falls back automatically to local sync if unavailable) -->
+  <script src="https://www.gstatic.com/firebasejs/7.16.0/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/7.16.0/firebase-database.js"></script>
+  <!-- PeerJS for online friend-at-a-distance rooms -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+  <script>
+    var firebaseConfig = {
+      apiKey: "AIzaSyAYxHWKD6OlOT3iSKRKHsBB_6gVmYzi52A",
+      authDomain: "fruit-catcher-a7191.firebaseapp.com",
+      databaseURL: "https://fruit-catcher-a7191-default-rtdb.firebaseio.com",
+      projectId: "fruit-catcher-a7191",
+      storageBucket: "fruit-catcher-a7191.appspot.com",
+      messagingSenderId: "420777812705",
+      appId: "1:420777812705:web:a179942740b1cc02ed0da0"
+    };
+    firebase.initializeApp(firebaseConfig);
+  </script>
+
+  <link rel="stylesheet" type="text/css" href="style.css">
+</head>
+
+<body>
+  <div id="game-wrapper">
+    <div id="game-stage">
+      <!-- Top-right quick controls -->
+      <div id="stage-controls">
+        <button id="btn-sound" class="ctrl-btn" title="Toggle Sound">🔊</button>
+        <button id="btn-pause" class="ctrl-btn hidden" title="Pause (P)">⏸</button>
+        <button id="btn-reset" class="ctrl-btn danger" title="Main Menu / Reset">↺</button>
+      </div>
+
+      <!-- Start / Menu Overlay (medium, clean layout) -->
+      <div id="menu-overlay" class="overlay">
+        <div class="glass-card menu-card">
+          <h1 class="game-title">FRUIT CATCHER</h1>
+
+          <div id="setup-panel">
+            <div class="input-row">
+              <input id="input-p1" type="text" maxlength="14" placeholder="Your name" autocomplete="off">
+              <input id="input-p2" type="text" maxlength="14" placeholder="Friend's name" class="hidden" autocomplete="off">
+            </div>
+
+            <div class="mode-grid" role="group" aria-label="Game Mode">
+              <button class="mode-btn active" data-mode="bot">🤖 Vs Bot</button>
+              <button class="mode-btn" data-mode="solo">🍓 Solo</button>
+              <button class="mode-btn" data-mode="friend">👥 Friend</button>
+            </div>
+
+            <!-- Bot difficulty -->
+            <div id="bot-options" class="sub-options">
+              <span class="opt-label">Difficulty:</span>
+              <button class="pill-btn" data-diff="easy">Easy</button>
+              <button class="pill-btn active" data-diff="normal">Normal</button>
+              <button class="pill-btn" data-diff="hard">Hard</button>
+            </div>
+
+            <!-- Friend options: Online Room Code vs Same Device -->
+            <div id="friend-options" class="sub-options hidden">
+              <div class="friend-type-row">
+                <button class="pill-btn active" data-ftype="remote">🌐 Online Room</button>
+                <button class="pill-btn" data-ftype="local2p">📱 Same Device</button>
+              </div>
+
+              <div id="remote-room-box" class="remote-box">
+                <button id="btn-create-room" class="secondary-btn small-btn">Create Room</button>
+                <span class="or-divider">or</span>
+                <div class="join-group">
+                  <input id="input-room-code" type="text" maxlength="6" placeholder="Code" autocomplete="off">
+                  <button id="btn-join-room" class="primary-btn small-btn">Join</button>
+                </div>
+              </div>
+              <p id="remote-status" class="status-text hidden"></p>
+            </div>
+
+            <button id="btn-play" class="primary-btn main-start">▶ Start Game</button>
+            <p id="mode-hint" class="mode-hint">Catch fruits &amp; power-ups, dodge 💣 bombs. First to 30 wins!</p>
+          </div>
+
+          <!-- Direct invite-link join panel (shown when ?room=CODE is in URL) -->
+          <div id="invite-panel" class="hidden">
+            <p class="waiting-label">You've been invited to room:</p>
+            <div id="invite-code-display" class="room-code-box">-----</div>
+            <div class="input-row">
+              <input id="input-invite-name" type="text" maxlength="14" placeholder="Enter your name" autocomplete="off">
+            </div>
+            <button id="btn-invite-join" class="primary-btn main-start">▶ Join Friend's Room</button>
+            <p id="invite-status" class="status-text hidden"></p>
+            <button id="btn-invite-back" class="link-btn" type="button">Or choose another mode</button>
+          </div>
+
+          <!-- Room waiting panel -->
+          <div id="waiting-panel" class="hidden">
+            <p class="waiting-label">Share this Room Code with your friend:</p>
+            <div id="room-code-display" class="room-code-box">-----</div>
+            <div class="waiting-actions">
+              <button id="btn-copy-link" class="secondary-btn small-btn">📋 Copy Invite Link</button>
+              <button id="btn-cancel-room" class="secondary-btn small-btn">Cancel</button>
+            </div>
+            <p id="waiting-sub" class="status-text">Waiting for friend to join...</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pause Overlay -->
+      <div id="pause-overlay" class="overlay hidden">
+        <div class="glass-card modal-card">
+          <h2 class="modal-title">PAUSED</h2>
+          <div class="modal-actions">
+            <button id="btn-resume" class="primary-btn">▶ Resume</button>
+            <button id="btn-pause-menu" class="secondary-btn">Menu</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Game Over Overlay -->
+      <div id="gameover-overlay" class="overlay hidden">
+        <div class="glass-card modal-card">
+          <h2 id="gameover-title" class="modal-title">GAME OVER</h2>
+          <p id="gameover-winner" class="winner-banner"></p>
+          <div id="gameover-stats" class="stats-grid"></div>
+          <div class="modal-actions">
+            <button id="btn-play-again" class="primary-btn">↻ Play Again</button>
+            <button id="btn-main-menu" class="secondary-btn">Menu</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phone / Touch Left & Right Controls -->
+    <div id="touch-controls" aria-label="Touch Controls">
+      <div id="touch-p1-pad" class="touch-pad">
+        <button id="btn-touch-left" class="touch-btn" type="button" aria-label="Move Left">◀</button>
+        <button id="btn-touch-right" class="touch-btn" type="button" aria-label="Move Right">▶</button>
+      </div>
+      <div id="touch-p2-pad" class="touch-pad hidden">
+        <button id="btn-touch-p2-left" class="touch-btn p2" type="button" aria-label="Player 2 Move Left">◀ P2</button>
+        <button id="btn-touch-p2-right" class="touch-btn p2" type="button" aria-label="Player 2 Move Right">P2 ▶</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/SoundFX.js"></script>
+  <script src="js/RemotePeer.js"></script>
+  <script src="js/LocalDatabase.js"></script>
+  <script src="js/Player.js"></script>
+  <script src="js/Form.js"></script>
+  <script src="js/Game.js"></script>
+  <script src="sketch.js"></script>
+</body>
+
+</html>
